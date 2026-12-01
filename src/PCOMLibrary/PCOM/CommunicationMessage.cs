@@ -110,20 +110,38 @@ namespace Unitronics.PCOM
             return cmd;
         }
 
+        /// <summary>
+        /// Parses a read-RTC response. Returns <see cref="DateTime.Now"/> when the response cannot be
+        /// parsed; use <see cref="TryGetRtc"/> to detect that case.
+        /// </summary>
         public DateTime GetRtc(byte[] message)
         {
-            var response = Encoding.ASCII.GetString(message);
-            response = response.Substring(4, 16);
-            const string rtcPattern = "^RC(\\d{2})(\\d{2})(\\d{2})(\\d{2})(\\d{2})(\\d{2})(\\d{2})$";
-            if (!Regex.IsMatch(response, rtcPattern)) return DateTime.Now;
-            var splits = Regex.Split(response, rtcPattern, RegexOptions.Compiled);
-            var seconds = Convert.ToInt32(splits[1]);
-            var minutes = Convert.ToInt32(splits[2]);
-            var hours = Convert.ToInt32(splits[3]);
-            var day = Convert.ToInt32(splits[5]);
-            var month = Convert.ToInt32(splits[6]);
-            var year = Convert.ToInt32(splits[7]) + 2000;
-            return new DateTime(year, month, day, hours, minutes, seconds);
+            return TryGetRtc(message, out var clock) ? clock : DateTime.Now;
+        }
+
+        private static readonly Regex RtcResponse =
+            new Regex("/A[0-9A-F]{2}RC(\\d{2})(\\d{2})(\\d{2})\\d{2}(\\d{2})(\\d{2})(\\d{2})", RegexOptions.Compiled);
+
+        /// <summary>
+        /// Parses a read-RTC response ("/A" + unit + "RC" + SSMMHHWWDDMMYY), with or without the
+        /// 6-byte Ethernet header in front of it.
+        /// </summary>
+        public static bool TryGetRtc(byte[] message, out DateTime clock)
+        {
+            clock = default;
+            if (message == null) return false;
+            var match = RtcResponse.Match(Encoding.ASCII.GetString(message));
+            if (!match.Success) return false;
+            int Field(int i) => int.Parse(match.Groups[i].Value);
+            try
+            {
+                clock = new DateTime(2000 + Field(6), Field(5), Field(4), Field(3), Field(2), Field(1));
+                return true;
+            }
+            catch (ArgumentOutOfRangeException)
+            {
+                return false;
+            }
         }
 
         public byte[] GetPlcName()
