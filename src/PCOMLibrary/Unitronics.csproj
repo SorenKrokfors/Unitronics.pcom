@@ -8,7 +8,14 @@
     <Authors>Ab Leanders</Authors>
     <Product>Unitronics PCOM Protocol Implementation</Product>
     <Copyright>Ab Leanders</Copyright>
-    <PackageProjectUrl>www.leanders.fi</PackageProjectUrl>
+    <PackageId>Unitronics.PCOM</PackageId>
+    <Description>A .NET Standard library for communicating with Unitronics PLCs using the PCOM protocol.</Description>
+    <PackageProjectUrl>https://github.com/SorenKrokfors/Unitronics.pcom</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/SorenKrokfors/Unitronics.pcom</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageTags>unitronics;pcom;plc</PackageTags>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
     <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
     <LangVersion>latest</LangVersion>
   </PropertyGroup>
@@ -20,6 +27,11 @@
 
   <ItemGroup>
     <PackageReference Include="System.Memory" Version="4.5.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="../../README.md" Pack="true" PackagePath="/" />
+    <None Include="../../LICENSE" Pack="true" PackagePath="/" />
   </ItemGroup>
 
 </Project>

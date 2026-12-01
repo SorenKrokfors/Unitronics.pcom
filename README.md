@@ -13,6 +13,15 @@ when done use GetMessage() to get the byte array to send to the PLC
 Use th PCOMTcpClient to communicate with the PLC.
 use SendAndReceive method to send the byte array to the PLC and get a Byte array to parse the read operations with CommunicationMessage.Parse method. More details in the small example provided.
 
+# NuGet package
+From the repository root, run:
+
+```sh
+dotnet pack src/PCOMLibrary/Unitronics.csproj --configuration Release
+```
+
+The `Unitronics.PCOM` package is written to `src/PCOMLibrary/bin/Release`. To set a release version explicitly, add `-p:PackageVersion=<version>` to the command. Packing does not publish the package.
+
 # Future
-* Compile a nuget package of the library and publish it on nuget.org
+* Publish the package on NuGet.org.
 * Continue to improve the library to use more memory pools.

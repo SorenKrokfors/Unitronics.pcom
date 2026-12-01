@@ -16,3 +16,6 @@
 /src/FindPlcName/obj
 /src/FindPlcName/bin
 /src/PCOMLibrary/bin/Release/netstandard2.0
+/src/.vs/*
+/.vs/*
+/src/PCOMLibrary/bin/Release
