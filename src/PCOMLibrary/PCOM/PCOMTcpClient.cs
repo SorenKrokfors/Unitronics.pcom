@@ -3,11 +3,12 @@ using System.IO;
 using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
+using Unitronics.PCOM.Security;
 using Unitronics.Utils;
 
 namespace Unitronics.PCOM
 {
-    public class PcomTcpClient:IDisposable
+    public class PcomTcpClient : IDisposable
     {
         public int Port { get; set; } = 20258;
         public int CommunicationTimeout { get; set; } = 3000;
@@ -39,7 +40,7 @@ namespace Unitronics.PCOM
         /// </summary>
         public bool IsFaulted { get; private set; }
 
-        public PcomTcpClient(CancellationTokenSource cancellationTokenSource,FileLogger logger)
+        public PcomTcpClient(CancellationTokenSource cancellationTokenSource, FileLogger logger)
         {
             _cancellationTokenSource = cancellationTokenSource;
             _logger = logger;
@@ -53,7 +54,7 @@ namespace Unitronics.PCOM
         /// attempted TcpClient is disposed (which aborts a pending connect) and replaced with a fresh one,
         /// so a late-completing connect can never leave a connected but uninitialized socket behind.
         /// </summary>
-        public async Task ConnectAsync(string host, int port)
+        public async Task ConnectAsync(string host, int port, string password = "")
         {
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(_cancellationTokenSource.Token);
             timeoutCts.CancelAfter(ConnectTimeout);
@@ -61,12 +62,21 @@ namespace Unitronics.PCOM
             try
             {
                 await WithCancellation(client.ConnectAsync(host, port), timeoutCts.Token).ConfigureAwait(false);
+
+
+                if (!string.IsNullOrEmpty(password))
+                {
+                    // Authenticate the newly established connection.
+                    var authenticator = new PcomAuthenticator(SendAndReceive, new UnitronicsPasswordEncryption());
+                    await WithCancellation(authenticator.AuthenticateAsync(password), timeoutCts.Token).ConfigureAwait(false);
+                }
+
             }
             catch (OperationCanceledException) when (!_cancellationTokenSource.IsCancellationRequested)
             {
                 client.Dispose();
                 TcpClient = new TcpClient();
-                throw new TimeoutException($"Connecting to {host}:{port} timed out after {ConnectTimeout} ms.");
+                throw new TimeoutException($"Connecting or authenticating to {host}:{port} " + $"timed out after {ConnectTimeout} ms.");
             }
             catch
             {
@@ -80,20 +90,37 @@ namespace Unitronics.PCOM
         private const byte AsciiStart = 0x2F; // '/'
         private const byte AsciiEnd = 0x0D;   // CR
         private const int MaxAsciiLength = 1024;
+        private const int BinaryHeaderLength = 24;
+        private const int BinaryFooterLength = 3;
+        private static readonly byte[] BinaryStart = { 0x2F, 0x5F, 0x4F, 0x50, 0x4C, 0x43 }; // "/_OPLC"
 
+        /// <summary>
+        /// Reads a binary response: the 6-byte Ethernet header, the 24-byte PCOM header, then the
+        /// data and the 3-byte footer. The data length is taken from the PCOM header (bytes 20-21),
+        /// not from the Ethernet header, because PLCs disagree on that field: Vision counts only the
+        /// bytes after it, while e.g. Samba counts the whole frame including the Ethernet header.
+        /// </summary>
         public Task<byte[]> SendAndReceive(byte[] message) =>
             Exchange(message, async (stream, token) =>
             {
-                var header = new byte[EthernetHeaderLength];
-                await ReadExactlyAsync(stream, header, 0, header.Length, token).ConfigureAwait(false);
-                return await ReadFramedPayloadAsync(stream, header, token).ConfigureAwait(false);
+                var frame = new byte[EthernetHeaderLength + BinaryHeaderLength];
+                await ReadExactlyAsync(stream, frame, 0, frame.Length, token).ConfigureAwait(false);
+                for (int i = 0; i < BinaryStart.Length; i++)
+                    if (frame[EthernetHeaderLength + i] != BinaryStart[i])
+                        throw new InvalidDataException("Response is not a binary PCOM frame.");
+
+                int dataLength = frame[EthernetHeaderLength + 20] | (frame[EthernetHeaderLength + 21] << 8);
+                var response = new byte[frame.Length + dataLength + BinaryFooterLength];
+                Array.Copy(frame, response, frame.Length);
+                await ReadExactlyAsync(stream, response, frame.Length, dataLength + BinaryFooterLength, token).ConfigureAwait(false);
+                return response;
             });
 
         /// <summary>
-        /// Reads an ASCII response. Normally it is framed by the 6-byte Ethernet header, whose length
-        /// field is used to read the exact response (the header itself may contain 0x0D, so scanning
-        /// for CR is not safe). A response that starts directly with '/' has no header and is read up
-        /// to its terminating CR.
+        /// Reads an ASCII response up to its terminating CR. Normally it is framed by the 6-byte
+        /// Ethernet header, which is read first (it may itself contain 0x0D). Its length field is not
+        /// used, because PLCs disagree on whether it includes the header. A response that starts
+        /// directly with '/' has no header.
         /// </summary>
         public Task<byte[]> SendAndReceiveAscii(byte[] message) =>
             Exchange(message, async (stream, token) =>
@@ -101,31 +128,24 @@ namespace Unitronics.PCOM
                 var first = new byte[1];
                 await ReadExactlyAsync(stream, first, 0, 1, token).ConfigureAwait(false);
                 if (first[0] == AsciiStart)
-                    return await ReadUntilCarriageReturnAsync(stream, first[0], token).ConfigureAwait(false);
+                    return await ReadUntilCarriageReturnAsync(stream, first, token).ConfigureAwait(false);
 
                 var header = new byte[EthernetHeaderLength];
                 header[0] = first[0];
                 await ReadExactlyAsync(stream, header, 1, header.Length - 1, token).ConfigureAwait(false);
-                return await ReadFramedPayloadAsync(stream, header, token).ConfigureAwait(false);
+                return await ReadUntilCarriageReturnAsync(stream, header, token).ConfigureAwait(false);
             });
 
-        private static async Task<byte[]> ReadFramedPayloadAsync(Stream stream, byte[] header, CancellationToken token)
-        {
-            int payloadLength = header[4] | (header[5] << 8);
-            var response = new byte[header.Length + payloadLength];
-            Array.Copy(header, response, header.Length);
-            await ReadExactlyAsync(stream, response, header.Length, payloadLength, token).ConfigureAwait(false);
-            return response;
-        }
-
-        private static async Task<byte[]> ReadUntilCarriageReturnAsync(Stream stream, byte first, CancellationToken token)
+        /// <summary>Reads after <paramref name="prefix"/> up to and including the first CR.</summary>
+        private static async Task<byte[]> ReadUntilCarriageReturnAsync(Stream stream, byte[] prefix, CancellationToken token)
         {
             using var response = new MemoryStream();
-            var data = new byte[] { first };
-            response.WriteByte(first);
+            response.Write(prefix, 0, prefix.Length);
+            var data = new byte[1];
+            long limit = prefix.Length + MaxAsciiLength;
             while (data[0] != AsciiEnd)
             {
-                if (response.Length >= MaxAsciiLength)
+                if (response.Length >= limit)
                     throw new InvalidDataException($"ASCII response exceeded {MaxAsciiLength} bytes without a terminating CR.");
                 await ReadExactlyAsync(stream, data, 0, 1, token).ConfigureAwait(false);
                 response.WriteByte(data[0]);

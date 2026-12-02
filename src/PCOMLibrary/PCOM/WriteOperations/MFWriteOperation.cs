@@ -3,7 +3,7 @@ using System.IO;
 
 namespace Unitronics.PCOM.WriteOperations
 {
-    public class MFWriteOperation : WriteOperation<int>
+    public class MFWriteOperation : WriteOperation<float>
     {
         public MFWriteOperation(ushort startAddress, byte numberOfOperands)
         {
@@ -21,7 +21,7 @@ namespace Unitronics.PCOM.WriteOperations
                 FillHeader(data);
                 foreach (var usValue in Values)
                 {
-                    var bytes = BitConverter.GetBytes(usValue);
+                    var bytes = PcomFloat.GetBytes(usValue);
                     data.Write(bytes, 0, bytes.Length);
                 }
                 return data.ToArray();

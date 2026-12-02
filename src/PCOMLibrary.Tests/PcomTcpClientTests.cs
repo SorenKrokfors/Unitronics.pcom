@@ -17,18 +17,17 @@ namespace PCOMLibrary.Tests
         private const int TestTimeout = 10000;
 
         [DataTestMethod]
-        [DataRow(0)]
-        [DataRow(33000)]
+        [DataRow(0, false)]
+        [DataRow(33000, false)]
+        [DataRow(0, true)]
+        [DataRow(30, true)]
         [Timeout(TestTimeout)]
-        public Task BinaryResponseIncludesHeaderAndEntirePayload(int payloadLength)
+        public Task BinaryResponseIncludesHeaderAndEntirePayload(int dataLength, bool lengthIncludesHeader)
         {
             return WithLoopbackConnection(async (client, peer, cancellation) =>
             {
-                var expected = new byte[6 + payloadLength];
-                expected[4] = (byte)(payloadLength & 0xFF);
-                expected[5] = (byte)(payloadLength >> 8);
-                for (int i = 6; i < expected.Length; i++)
-                    expected[i] = (byte)(i % 251);
+                var expected = BinaryFrame(dataLength, lengthIncludesHeader);
+                var next = BinaryFrame(2, lengthIncludesHeader);
 
                 var response = client.SendAndReceive(Request);
                 var stream = peer.GetStream();
@@ -36,14 +35,34 @@ namespace PCOMLibrary.Tests
                 await stream.WriteAsync(expected, 0, 3);
                 await Task.Delay(25);
                 await stream.WriteAsync(expected, 3, 3);
-                if (payloadLength > 0)
-                {
-                    await stream.WriteAsync(expected, 6, 1);
-                    await Task.Delay(25);
-                    await stream.WriteAsync(expected, 7, payloadLength - 1);
-                }
-
+                await stream.WriteAsync(expected, 6, 1);
+                await Task.Delay(25);
+                await stream.WriteAsync(expected, 7, expected.Length - 7);
                 CollectionAssert.AreEqual(expected, await response);
+
+                // The frame must end exactly where the next one begins.
+                var second = client.SendAndReceive(Request);
+                await ReadRequest(stream);
+                await stream.WriteAsync(next, 0, next.Length);
+                CollectionAssert.AreEqual(next, await second);
+            });
+        }
+
+        [TestMethod]
+        [Timeout(TestTimeout)]
+        public Task BinaryResponseWithoutPcomHeaderIsRejected()
+        {
+            return WithLoopbackConnection(async (client, peer, cancellation) =>
+            {
+                var junk = BinaryFrame(0);
+                junk[6] = 0x41;
+                var response = client.SendAndReceive(Request);
+                var stream = peer.GetStream();
+                await ReadRequest(stream);
+                await stream.WriteAsync(junk, 0, junk.Length);
+
+                await Assert.ThrowsExceptionAsync<InvalidDataException>(() => response);
+                Assert.IsTrue(client.IsFaulted);
             });
         }
 
@@ -67,17 +86,18 @@ namespace PCOMLibrary.Tests
             });
         }
 
-        [TestMethod]
+        [DataTestMethod]
+        [DataRow(13)] // Length of the payload only (Vision); 0x0D is CR, which the old scan stopped at.
+        [DataRow(19)] // Length of the whole frame including the header (e.g. Samba).
         [Timeout(TestTimeout)]
-        public Task FramedAsciiResponseIsReadByHeaderLengthEvenWhenTheHeaderContainsCarriageReturn()
+        public Task FramedAsciiResponseIsReadToCarriageReturnAfterTheHeader(int lengthField)
         {
             return WithLoopbackConnection(async (client, peer, cancellation) =>
             {
-                // Payload of 13 bytes => length field 0x0D, which the old CR scan stopped at.
                 var payload = System.Text.Encoding.ASCII.GetBytes("/A00RC123456\r");
                 Assert.AreEqual(13, payload.Length);
                 var framed = new byte[6 + 13];
-                framed[0] = 0x01; framed[2] = 0x65; framed[4] = 13;
+                framed[0] = 0x01; framed[2] = 0x65; framed[4] = (byte)lengthField;
                 Array.Copy(payload, 0, framed, 6, 13);
                 var next = new byte[] { 0x01, 0x00, 0x65, 0x00, 0x02, 0x00, 0x2F, 0x0D };
 
@@ -240,7 +260,7 @@ namespace PCOMLibrary.Tests
                 var response = client.SendAndReceive(Request);
                 var stream = peer.GetStream();
                 await ReadRequest(stream);
-                var reply = new byte[] { 1, 0, 0x66, 0, 0, 0 };
+                var reply = BinaryFrame(0);
                 await stream.WriteAsync(reply, 0, reply.Length);
                 CollectionAssert.AreEqual(reply, await response);
             }
@@ -319,6 +339,21 @@ namespace PCOMLibrary.Tests
             {
                 Assert.IsTrue(response.IsCanceled);
             }
+        }
+
+        /// <summary>A binary PCOM response with <paramref name="dataLength"/> bytes of data.</summary>
+        private static byte[] BinaryFrame(int dataLength, bool lengthIncludesHeader = false)
+        {
+            var frame = new byte[6 + 24 + dataLength + 3];
+            int ethernetLength = lengthIncludesHeader ? frame.Length : frame.Length - 6;
+            frame[0] = 0x01; frame[2] = 0x66; frame[3] = 0x01;
+            frame[4] = (byte)ethernetLength; frame[5] = (byte)(ethernetLength >> 8);
+            System.Text.Encoding.ASCII.GetBytes("/_OPLC").CopyTo(frame, 6);
+            frame[6 + 20] = (byte)dataLength; frame[6 + 21] = (byte)(dataLength >> 8);
+            for (int i = 6 + 24; i < frame.Length - 3; i++)
+                frame[i] = (byte)(i % 251);
+            frame[frame.Length - 1] = 0x5C;
+            return frame;
         }
 
         private static async Task ReadRequest(NetworkStream stream)

@@ -260,7 +260,7 @@ namespace Unitronics.PCOM
             if (operand == 11) return new TRBReadOperation(startAddress, numberOfOperands);
             if (operand == 12) return new CRBReadOperation(startAddress, numberOfOperands);
             if (operand == 16) return new DWReadOperation(startAddress, numberOfOperands);
-            if (operand == 32) return new SDWReadOperation(startAddress, numberOfOperands);
+            if (operand == (int)OperationType.SDW) return new SDWReadOperation(startAddress, numberOfOperands);
             if (operand == 64) return new XBReadOperation(startAddress, numberOfOperands);
             if (operand == 65) return new XIReadOperation(startAddress, numberOfOperands);
             if (operand == 66) return new XLReadOperation(startAddress, numberOfOperands);
@@ -272,10 +272,43 @@ namespace Unitronics.PCOM
             return null;
         }
 
+        /// <summary>
+        /// Decodes one value at <paramref name="offset"/> into <paramref name="operation"/> and returns
+        /// the number of bytes it took. Bits take one byte, integers are little-endian, and floats
+        /// are IEEE 754 with the high 16-bit word first (each word little-endian).
+        /// </summary>
+        private static int ReadValue(AbstractOperation operation, byte[] message, int offset)
+        {
+            switch (operation)
+            {
+                case STRReadOperation str:
+                    str.AddValue(message[offset]);
+                    str.AddValue(message[offset + 1]);
+                    return 2;
+                case Operation<bool> bit:
+                    bit.AddValue(message[offset] != 0);
+                    return 1;
+                case Operation<short> integer:
+                    integer.AddValue(BitConverter.ToInt16(message, offset));
+                    return 2;
+                case Operation<int> longInteger:
+                    longInteger.AddValue(BitConverter.ToInt32(message, offset));
+                    return 4;
+                case Operation<float> real:
+                    real.AddValue(PcomFloat.Read(message, offset));
+                    return 4;
+                default:
+                    throw new MessageException($"Cannot decode operand type {operation.OperationType}");
+            }
+        }
+
         public void ParseMessage(byte[] message)
         {
             GetDetails(message);
             var numberOfBytes = NumberOfBytesEthernetHeader + NumberOfBytesHeader;
+            // Each block answers the next unanswered request with the same type and address, so two
+            // requests that share both (e.g. an STR and an XI read, which are both XI) stay apart.
+            var answered = new HashSet<AbstractOperation>();
             while (numberOfBytes < message.Length - NumberOfBytesFooter)
             {
                 numberOfBytes += 2;
@@ -289,65 +322,18 @@ namespace Unitronics.PCOM
                     numberOfBytes += 1;
                     var startAddress = BitConverter.ToUInt16(message, numberOfBytes);
                     numberOfBytes += 2;
-                    var operation = ReadOperations.FirstOrDefault(y => y.StartAddress == startAddress && y.OperationType == (OperationType)operand);
+                    var operation = ReadOperations.FirstOrDefault(y => y.StartAddress == startAddress && y.OperationType == (OperationType)operand && !answered.Contains(y));
                     if (operation == null)
                     {
-                        operation = GetOperation(operand, startAddress, numberOfOperands);
+                        operation = GetOperation(operand, startAddress, numberOfOperands)
+                            ?? throw new MessageException($"Unsupported operand type {operand} in response");
                         AddOperation(operation);
                     }
 
+                    answered.Add(operation);
                     operation.Clear();
                     for (var tt = 0; tt < numberOfOperands; tt++)
-                        switch (operation)
-                        {
-                            case XIReadOperation xiReadOperation:
-                                {
-                                    var val = BitConverter.ToInt16(message, numberOfBytes);
-                                    xiReadOperation.AddValue(val);
-                                    numberOfBytes += xiReadOperation.NumberOfBytes;
-                                    break;
-                                }
-                            case MIReadOperation miReadOperation:
-                                {
-                                    var val = BitConverter.ToInt16(message, numberOfBytes);
-                                    miReadOperation.AddValue(val);
-                                    numberOfBytes += miReadOperation.NumberOfBytes;
-                                    break;
-                                }
-                            case MBReadOperation mbReadOperation:
-                                {
-                                    mbReadOperation.AddValue(BitConverter.ToBoolean(message, numberOfBytes));
-                                    numberOfBytes += mbReadOperation.NumberOfBytes;
-                                    break;
-                                }
-                            case XBReadOperation xbReadOperation:
-                                {
-                                    xbReadOperation.AddValue(BitConverter.ToBoolean(message, numberOfBytes));
-                                    numberOfBytes += xbReadOperation.NumberOfBytes;
-                                    break;
-                                }
-                            case STRReadOperation strReadOperation:
-                                {
-                                    strReadOperation.AddValue(message[numberOfBytes]);
-                                    strReadOperation.AddValue(message[numberOfBytes + 1]);
-                                    numberOfBytes += 2;
-                                    break;
-                                }
-                            case SBReadOperation sbReadOperation:
-                                {
-                                    sbReadOperation.AddValue(BitConverter.ToBoolean(message, numberOfBytes));
-                                    numberOfBytes += sbReadOperation.NumberOfBytes;
-                                    break;
-                                }
-
-                            case DWReadOperation dwReadOperation:
-                                {
-                                    dwReadOperation.AddValue(BitConverter.ToInt32(message, numberOfBytes));
-                                    numberOfBytes += dwReadOperation.NumberOfBytes;
-                                    break;
-                                }
-
-                        }
+                        numberOfBytes += ReadValue(operation, message, numberOfBytes);
                     if (numberOfBytes % 2 != 0) numberOfBytes++; //Even check
                 }
                 return;

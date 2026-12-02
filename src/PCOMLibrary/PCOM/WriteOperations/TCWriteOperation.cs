@@ -3,12 +3,12 @@ using System.IO;
 
 namespace Unitronics.PCOM.WriteOperations
 {
-    public class TCWriteOperation : WriteOperation<short>
+    public class TCWriteOperation : WriteOperation<int>
     {
         public TCWriteOperation(ushort startAddress, byte numberOfOperands)
         {
             OperationType = OperationType.TimerCurrent;
-            NumberOfBytes = 2;
+            NumberOfBytes = 4;
             StartAddress = startAddress;
             NumberOfOperands = numberOfOperands;
         }

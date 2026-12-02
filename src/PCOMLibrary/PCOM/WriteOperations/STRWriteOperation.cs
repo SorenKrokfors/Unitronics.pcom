@@ -15,22 +15,20 @@ namespace Unitronics.PCOM.WriteOperations
             NumberOfOperands = numberOfOperands;
         }
 
+        /// <summary>
+        /// Writes the string into <see cref="AbstractOperation.NumberOfOperands"/> XI registers, two
+        /// characters each. A shorter string is padded with zero bytes so that every register the
+        /// header announces is sent (and stale characters in the PLC are cleared).
+        /// </summary>
         public override byte[] GetMessage()
         {
             using (var data = new MemoryStream())
             {
                 FillHeader(data);
-                try
-                {
-                    var strBytes = Encoding.ASCII.GetBytes(Values.First().Substring(0, Values.First().Length));
-                    data.Write(strBytes, 0, strBytes.Length);
-                    return data.ToArray();
-                }
-                catch (Exception e)
-                {
-                    Console.WriteLine(e);
-                    throw;
-                }
+                var strBytes = new byte[NumberOfBytes * NumberOfOperands];
+                Encoding.ASCII.GetBytes(Values.First(), 0, Values.First().Length, strBytes, 0);
+                data.Write(strBytes, 0, strBytes.Length);
+                return data.ToArray();
             }
         }
 

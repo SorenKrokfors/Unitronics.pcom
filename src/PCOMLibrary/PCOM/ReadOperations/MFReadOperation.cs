@@ -2,7 +2,7 @@
 
 namespace Unitronics.PCOM.ReadOperations
 {
-    public class MFReadOperation : ReadOperation<int>
+    public class MFReadOperation : ReadOperation<float>
     {
         public MFReadOperation(ushort startAddress, byte numberOfOperands)
         {
@@ -12,7 +12,7 @@ namespace Unitronics.PCOM.ReadOperations
             NumberOfOperands = numberOfOperands;
         }
 
-        public int GetValue(ushort index)
+        public float GetValue(ushort index)
         {
             if (index > NumberOfOperands) throw new ArgumentOutOfRangeException(nameof(index));
             return Values[index];

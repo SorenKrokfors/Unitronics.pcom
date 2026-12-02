@@ -1,4 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk">
+﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup Label="Globals">
   </PropertyGroup>
@@ -32,6 +32,12 @@
   <ItemGroup>
     <None Include="../../README.md" Pack="true" PackagePath="/" />
     <None Include="../../LICENSE" Pack="true" PackagePath="/" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="Unitronics.ComDriver.Security">
+      <HintPath>PCOM\lib\Unitronics.ComDriver.Security.dll</HintPath>
+    </Reference>
   </ItemGroup>
 
 </Project>
