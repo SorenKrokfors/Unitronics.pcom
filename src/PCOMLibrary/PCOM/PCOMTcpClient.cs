@@ -66,8 +66,10 @@ namespace Unitronics.PCOM
 
                 if (!string.IsNullOrEmpty(password))
                 {
-                    // Authenticate the newly established connection.
-                    var authenticator = new PcomAuthenticator(SendAndReceive, new UnitronicsPasswordEncryption());
+                    // Authenticate the newly established connection. The handshake mixes an ASCII reply
+                    // (SB307) with binary ones (/_OPLC), so it needs the protocol-agnostic frame reader,
+                    // not the binary-only SendAndReceive.
+                    var authenticator = new PcomAuthenticator(SendAndReceiveHandshakeFrame, new UnitronicsPasswordEncryption());
                     await WithCancellation(authenticator.AuthenticateAsync(password), timeoutCts.Token).ConfigureAwait(false);
                 }
 
@@ -152,6 +154,49 @@ namespace Unitronics.PCOM
             }
             return response.ToArray();
         }
+
+        /// <summary>
+        /// Reads a single authentication-handshake reply, which the authenticator frames itself with a
+        /// 6-byte Ethernet header and then does its own validation on. The reply is either an ASCII frame
+        /// ("/A..CR", e.g. SB307) or a binary one ("/_OPLC.."), told apart by the second body byte
+        /// ('A' vs '_'). Binary replies are measured by the PCOM header's own data length and ASCII ones
+        /// by their terminating CR, so this does not depend on how the PLC fills the Ethernet length field.
+        /// </summary>
+        public Task<byte[]> SendAndReceiveHandshakeFrame(byte[] message) =>
+            Exchange(message, async (stream, token) =>
+            {
+                // The 6-byte Ethernet header is always present on handshake replies.
+                var header = new byte[EthernetHeaderLength];
+                await ReadExactlyAsync(stream, header, 0, header.Length, token).ConfigureAwait(false);
+
+                // Peek the first two body bytes: both start with '/', ASCII continues with 'A', binary with '_'.
+                var start = new byte[2];
+                await ReadExactlyAsync(stream, start, 0, 2, token).ConfigureAwait(false);
+                if (start[0] != AsciiStart)
+                    throw new InvalidDataException("Handshake response does not start with '/'.");
+
+                if (start[1] == BinaryStart[1]) // '_' -> binary /_OPLC frame
+                {
+                    var frame = new byte[EthernetHeaderLength + BinaryHeaderLength];
+                    Array.Copy(header, frame, EthernetHeaderLength);
+                    frame[EthernetHeaderLength] = start[0];
+                    frame[EthernetHeaderLength + 1] = start[1];
+                    await ReadExactlyAsync(stream, frame, EthernetHeaderLength + 2, BinaryHeaderLength - 2, token).ConfigureAwait(false);
+
+                    int dataLength = frame[EthernetHeaderLength + 20] | (frame[EthernetHeaderLength + 21] << 8);
+                    var response = new byte[frame.Length + dataLength + BinaryFooterLength];
+                    Array.Copy(frame, response, frame.Length);
+                    await ReadExactlyAsync(stream, response, frame.Length, dataLength + BinaryFooterLength, token).ConfigureAwait(false);
+                    return response;
+                }
+
+                // ASCII frame: Ethernet header + "/" + the byte already read + the rest up to CR.
+                var prefix = new byte[EthernetHeaderLength + 2];
+                Array.Copy(header, prefix, EthernetHeaderLength);
+                prefix[EthernetHeaderLength] = start[0];
+                prefix[EthernetHeaderLength + 1] = start[1];
+                return await ReadUntilCarriageReturnAsync(stream, prefix, token).ConfigureAwait(false);
+            });
 
         private async Task<byte[]> Exchange(byte[] message, Func<Stream, CancellationToken, Task<byte[]>> readResponse)
         {

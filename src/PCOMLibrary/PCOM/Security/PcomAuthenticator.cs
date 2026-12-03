@@ -24,8 +24,10 @@ namespace Unitronics.PCOM.Security
             var ascii = Encoding.ASCII.GetBytes("/" + body + AsciiSum(Encoding.ASCII.GetBytes(body), 0, body.Length).ToString("X2") + "\r");
             var reply = await ExchangeAsync(101, ascii).ConfigureAwait(false);
             string text = Encoding.ASCII.GetString(reply);
+            // The reply is "/A" + "00GS" + status('0'/'1') + 2-hex checksum + CR. The checksum covers the
+            // bytes after the "/A" acknowledgement, i.e. "00GS" + status (reply[2]..reply[6]).
             if (text.Length != 10 || !text.StartsWith("/A00GS", StringComparison.Ordinal) || text[9] != '\r' ||
-                !string.Equals(text.Substring(7, 2), AsciiSum(reply, 1, 6).ToString("X2"), StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(text.Substring(7, 2), AsciiSum(reply, 2, 5).ToString("X2"), StringComparison.OrdinalIgnoreCase) ||
                 (text[6] != '0' && text[6] != '1'))
                 throw new InvalidDataException("Invalid SB307 response.");
             if (text[6] == '0') return;
